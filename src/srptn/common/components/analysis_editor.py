@@ -75,6 +75,7 @@ def _deploy_curated(
     cached = CachedWorkflowManager(data_store)
     manager = WorkflowManager.deploy(workspace, workflow.upstream.version, cached)
     if manager is not None:
+        manager.set_default_target(workflow.default_target)
         st.session_state[_SELECTED_MANAGER] = manager
         st.session_state[_SELECTED_WORKFLOW] = str(workflow.address)
     return manager

@@ -1,8 +1,11 @@
+import shlex
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from click import command
 import polars as pl
 import streamlit as st
 import yaml
@@ -16,6 +19,7 @@ from ...utils.yaml_utils import dump_yaml, load_yaml
 from .. import Address, DataStore, Entity, FileType
 from ..entities.dataset import Dataset
 from ..workspace import Workspace
+from .workflow import DEFAULT_TARGET_FILE
 
 if TYPE_CHECKING:
     from ...access.store import AccessStore
@@ -121,6 +125,92 @@ class WorkflowManager:
         """Workflow directory path."""
         return self.workspace.data_path / "workflow"
 
+    def default_target(self) -> list[str]:
+        """The curated workflow's default Snakemake targets."""
+        path = self.workspace.meta_path / DEFAULT_TARGET_FILE
+        if not path.is_file():
+            return []
+        return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+
+    def set_default_target(self, *targets: str):
+        """Write the curated default targets into the analysis meta."""
+        path = self.workspace.meta_path / DEFAULT_TARGET_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        unique = list(
+            dict.fromkeys(target.strip() for target in targets if target.strip())
+        )
+        path.write_text("\n".join(unique) + ("\n" if unique else ""))
+
+    def update_target(self, *targets: str, keep=True):
+        """Update the default targets with new targets."""
+        if keep:
+            targets = (*self.default_target(), *targets)
+        self.set_default_target(*targets)
+
+    def default_target_command(self):
+        """Append the workflow's default targets to a Snakemake command."""
+        command = self.snakemake_command()
+        targets = self.default_target()
+        if not targets:
+            return command
+        return f"{command} -- " + " ".join(shlex.quote(target) for target in targets)
+
+    def snakemake_command(self, *, cores: int | None = 2):
+        """Build the base Snakemake command for this workflow.
+
+        The post-analysis wrapper, when present, is the entry point; otherwise
+        the deployed workflow's Snakefile is used.
+        """
+        post_analysis = self._post_analysis_path
+        snakefile = post_analysis if post_analysis.exists() else self.snakefile_path
+        argv = ["snakemake"]
+        if cores is not None:
+            argv.extend(["-c", str(cores)])
+        if snakefile is not None:
+            argv.extend(
+                ["--snakefile", str(snakefile.relative_to(self.workspace.data_path))]
+            )
+        return shlex.join(argv)
+
+    def run_snakemake(self, command: str):
+        """Run a Snakemake command in the analysis workspace."""
+        return subprocess.run(
+            shlex.split(command),
+            cwd=str(self.workspace.data_path),
+            capture_output=True,
+            text=True,
+        )
+
+    def list_rules(self) -> list[str]:
+        """List rule names using the current workflow entry point."""
+        result = self.run_snakemake(
+            self.snakemake_command(cores=None) + " --list-rules"
+        )
+        if result.returncode != 0:
+            return []
+        return [
+            line.split()[0]
+            for line in result.stdout.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+
+    def check_output(self, output: str) -> bool:
+        """Return whether the workflow can already produce ``output``.
+
+        A new figure output is legal only when Snakemake cannot produce it yet.
+        Other workflow failures are reported instead of being treated as a new
+        output.
+        """
+        command = self.snakemake_command(cores=None) + " -n -- " + shlex.quote(output)
+        result = self.run_snakemake(command)
+        if result.returncode == 0:
+            return True
+        output = f"{result.stdout or ''}\n{result.stderr or ''}"
+        if "No rule to produce" in output or "MissingRuleException" in output:
+            return False
+
+        raise RuntimeError(f"Snakemake check failed: {output.strip()[-1000:]}")
+
     def check(self):
         """Validate key workflow files."""
         if not self.config_path:
@@ -191,6 +281,42 @@ class WorkflowManager:
             config_path = self.config_dir / "config.yaml"
         with config_path.open("w") as f:
             f.write(dump_yaml(config))
+
+    @property
+    def _post_analysis_path(self):
+        snakefile = self.snakefile_path
+        if snakefile is not None:
+            return snakefile.parent / "post_analysis.smk"
+        else:
+            return self.workflow_dir / "post_analysis.smk"
+
+    @property
+    def post_analysis_path(self):
+        """Path to the post-analysis Snakefile wrapper, creating it if needed."""
+        snakefile = self.snakefile_path
+        post_analysis = self._post_analysis_path
+        if not post_analysis.exists():
+            post_analysis.parent.mkdir(parents=True, exist_ok=True)
+            include = f"include: {snakefile.name!r}\n" if snakefile else ""
+            post_analysis.write_text(
+                "# Post-analysis rules go here.\n"
+                "from pathlib import Path\n\n"
+                f"{include}"
+                "include: 'table_utils.py'\n\n"
+                "_read_table_df = read_table\n\n"
+                "def read_table(path):\n"
+                "    frame = _read_table_df(Path(path), infer=True)\n"
+                "    if frame is None:\n"
+                "        raise ValueError(f'Failed to read table: {path}')\n"
+                "    return frame\n"
+            )
+        from ...utils import table_utils
+
+        table_utils_file = post_analysis.parent / Path(table_utils.__file__).name
+        source = Path(table_utils.__file__).read_text()
+        if not table_utils_file.exists() or table_utils_file.read_text() != source:
+            table_utils_file.write_text(source)
+        return post_analysis
 
 
 class AnalysisRuntimeManager:
@@ -263,7 +389,7 @@ class Analysis(Entity):
         # TODO: show edit and run time
         st.markdown(self.desc)
 
-        command = "snakemake -c 2"
+        command = self.workflow_manager.default_target_command()
         self.show_dag(access, actor, command)
         if self.datasets:
             dataset_tabs = st.tabs([str(data.address) for data in self.datasets])

@@ -4,9 +4,10 @@ A ``Workflow`` is a first-class entity like ``Dataset`` and ``Analysis``: it is
 owned, stored in the data store and published through the same visibility
 mechanism.  Its content is the curation contract -- the pinned upstream
 reference (version + internal schema), the runner-facing config and schema, the
-table sidecar (declared tables with row schemas and examples) and the top-level
-``code`` that converts the runner config into the upstream config.  The deployed
-Snakefile is left untouched; the platform runs the code to produce the config.
+table sidecar (declared tables with row schemas and examples), the default
+Snakemake target and the top-level ``code`` that converts the runner config into
+the upstream config.  The deployed Snakefile is left untouched; the platform
+runs the code to produce the config.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ CONFIG_FILE = "config.yaml"
 CONFIG_SCHEMA_FILE = "config.schema.yaml"
 TABLES_FILE = "tables.yaml"
 CODE_FILE = "config_code.py"
+DEFAULT_TARGET_FILE = "default-target.txt"
 
 
 class UpstreamRef(NamedTuple):
@@ -64,6 +66,7 @@ class Workflow(Entity):
     config_schema: str
     code: str
     tables: str = ""
+    default_target: str = ""
 
     def show(self, actor, access):
         """Display the curated contract (already authorized)."""
@@ -100,6 +103,7 @@ class Workflow(Entity):
             config_schema=workspace.read_meta(CONFIG_SCHEMA_FILE),
             code=workspace.read_meta(CODE_FILE),
             tables=workspace.read_meta(TABLES_FILE, ""),
+            default_target=workspace.read_meta(DEFAULT_TARGET_FILE, "").strip(),
         )
 
     def store(self, data_store: DataStore):
@@ -112,6 +116,7 @@ class Workflow(Entity):
         workspace.write_meta(CONFIG_SCHEMA_FILE, self.config_schema)
         workspace.write_meta(CODE_FILE, self.code)
         workspace.write_meta(TABLES_FILE, self.tables)
+        workspace.write_meta(DEFAULT_TARGET_FILE, self.default_target)
 
     def generate_files(
         self: Workflow,

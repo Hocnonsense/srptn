@@ -58,6 +58,7 @@ class DeployInitialState(NamedTuple):
     runner_schema_text: str
     internal_schema_text: str
     tables_text: str
+    default_target: str = ""
 
     @classmethod
     def from_workflow(
@@ -106,6 +107,13 @@ def workflow_editor(
     st.markdown(
         "**Runner-facing contract** — config (left) is checked against the "
         "schema (right)"
+    )
+    default_target = st.text_input(
+        "Default target",
+        value=init_state.default_target,
+        key=f"{key}-default-target-{run}",
+        help="Passed to Snakemake after `--`. Leave empty to use the "
+        "workflow's default target.",
     )
     col1, col2 = st.columns(2)
     with col1:
@@ -214,6 +222,7 @@ def workflow_editor(
                 config_schema=dump_yaml(runner_schema),
                 code=code,
                 tables=tables_to_data(st.session_state[tables_dict_key]),
+                default_target=default_target.strip(),
             )
         st.session_state[f"{key}-result-{run}"] = (files, produced, errors)
         st.session_state[cached_key] = cache_workflow

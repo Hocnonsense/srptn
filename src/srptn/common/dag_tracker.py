@@ -10,6 +10,7 @@ Only communicate via cmd and files, currently no imports
 
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -193,11 +194,22 @@ class DAGTracker:
             yield index, file
 
     def attach_logger(self, snakemake_command: str):
-        """Prepare the command with cwd/PYTHONPATH and the logger flags."""
+        """Prepare the command with cwd/PYTHONPATH and the logger flags.
+
+        Targets follow ``--``; insert the logger flags before it so Snakemake
+        does not parse them as targets.
+        """
+        argv = shlex.split(snakemake_command)
+        logger = ["--logger", "srp-dag", "--logger-srp-dag-db", str(DB_RELPATH)]
+        try:
+            separator = argv.index("--")
+        except ValueError:
+            argv.extend(logger)
+        else:
+            argv[separator:separator] = logger
         return (
             f'export PYTHONPATH="{PLUGIN_DIR}:$PYTHONPATH"; '
-            f'cd "{self.data_path}" && {snakemake_command} '
-            f'--logger srp-dag --logger-srp-dag-db "{DB_RELPATH}"'
+            f'cd "{self.data_path}" && {shlex.join(argv)}'
         )
 
     def build_from(self, snakemake_command: str) -> dict | None:

@@ -7,6 +7,7 @@ from srptn.common.accounts.policy import Actor
 from srptn.common.components.figure_editor_component import figure_editor_component
 from srptn.common.data.entities.analysis import Analysis
 from srptn.common.data.fs import fs_data_store
+from srptn.common.extensions.figure_rule import FigureRuleError, save_figure
 from srptn.common.extensions.source import (
     preview_records,
     read_table_full,
@@ -74,12 +75,42 @@ def page_figure_edit(actor: Actor):
         schema=schema,
         key=component_key,
     )
-    if value:
-        if value["issues"]:
-            st.warning("The current figure definition has validation issues.")
-            for issue in value["issues"]:
-                st.write(issue)
-        if value["spec"]:
-            st.caption("The embedded editor returned a declarative Vega-Lite spec.")
-            with st.expander("Current definition JSON", expanded=False):
-                st.json(value["spec"])
+    if not value:
+        return
+
+    if value["issues"]:
+        st.warning("The current figure definition has validation issues.")
+        for issue in value["issues"]:
+            st.write(issue)
+    if not value["spec"]:
+        return
+
+    with st.expander("Current definition JSON", expanded=False):
+        st.json(value["spec"])
+
+    st.subheader("Save as rule")
+    rule_name = st.text_input(
+        "Rule name",
+        key=f"{component_key}-rule-name",
+        help="Written verbatim as `rule <name>:`.",
+    )
+    output = st.text_input(
+        "Output file",
+        key=f"{component_key}-output",
+        placeholder="figures/figure.svg",
+        help="Required. Must not collide with an existing analysis file.",
+    ).strip()
+    can_save = bool(rule_name.strip()) and bool(output) and not value["issues"]
+    if st.button("Save", key=f"{component_key}-save", disabled=not can_save):
+        try:
+            save_figure(
+                analysis,
+                rule_name=rule_name,
+                input=selected_table,
+                output=output,
+                spec=value["spec"],
+            )
+        except FigureRuleError as error:
+            st.error(str(error))
+        else:
+            st.success("Figure rule saved to the analysis workflow.")
