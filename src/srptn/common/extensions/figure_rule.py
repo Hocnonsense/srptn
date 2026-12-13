@@ -18,8 +18,8 @@ Streamlit or on the editor's component state:
         run:
             ...
 
-Saved outputs are temporarily appended to the analysis default targets; the
-next iteration moves them to ``new_targets.txt``.
+Generated rule outputs are stored separately from the curated workflow default
+target so only new rules appear in ``new_targets.txt``.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def save_figure(
         post_analysis_path = manager.post_analysis_path
         text = _rule_block(rule_name, input, output, spec)
         _write_text(post_analysis_path, text)
-        manager.update_target(output)
+        manager.add_new_target(output)
 
 
 def _rule_name(value: str, exists: list[str]):

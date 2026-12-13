@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from click import command
 import polars as pl
 import streamlit as st
 import yaml
@@ -25,6 +24,20 @@ if TYPE_CHECKING:
     from ...access.store import AccessStore
     from ...accounts.policy import Actor
     from ...utils.snakedeploy import CachedWorkflowManager
+
+NEW_TARGETS_FILE = "new_targets.txt"
+
+
+def _read_targets(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+
+
+def _write_targets(path: Path, targets):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    unique = list(dict.fromkeys(target.strip() for target in targets if target.strip()))
+    path.write_text("\n".join(unique) + ("\n" if unique else ""))
 
 
 @dataclass
@@ -125,32 +138,33 @@ class WorkflowManager:
         """Workflow directory path."""
         return self.workspace.data_path / "workflow"
 
-    def default_target(self) -> list[str]:
+    def default_target(self):
         """The curated workflow's default Snakemake targets."""
-        path = self.workspace.meta_path / DEFAULT_TARGET_FILE
-        if not path.is_file():
-            return []
-        return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+        return _read_targets(self.workspace.meta_path / DEFAULT_TARGET_FILE)
+
+    def new_targets(self):
+        """Targets added by generated post-analysis rules."""
+        return _read_targets(self.workspace.meta_path / NEW_TARGETS_FILE)
+
+    def targets(self):
+        """Curated and generated targets, deduplicated in that order."""
+        return list(dict.fromkeys([*self.default_target(), *self.new_targets()]))
 
     def set_default_target(self, *targets: str):
         """Write the curated default targets into the analysis meta."""
-        path = self.workspace.meta_path / DEFAULT_TARGET_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        unique = list(
-            dict.fromkeys(target.strip() for target in targets if target.strip())
+        _write_targets(self.workspace.meta_path / DEFAULT_TARGET_FILE, targets)
+
+    def add_new_target(self, target: str):
+        """Append a generated rule output to the new-target list."""
+        _write_targets(
+            self.workspace.meta_path / NEW_TARGETS_FILE,
+            [*self.new_targets(), target],
         )
-        path.write_text("\n".join(unique) + ("\n" if unique else ""))
 
-    def update_target(self, *targets: str, keep=True):
-        """Update the default targets with new targets."""
-        if keep:
-            targets = (*self.default_target(), *targets)
-        self.set_default_target(*targets)
-
-    def default_target_command(self):
-        """Append the workflow's default targets to a Snakemake command."""
+    def target_command(self):
+        """Append curated and generated targets to the Snakemake command."""
         command = self.snakemake_command()
-        targets = self.default_target()
+        targets = self.targets()
         if not targets:
             return command
         return f"{command} -- " + " ".join(shlex.quote(target) for target in targets)
@@ -174,8 +188,11 @@ class WorkflowManager:
 
     def run_snakemake(self, command: str):
         """Run a Snakemake command in the analysis workspace."""
+        argv = shlex.split(command)
+        if argv and Path(argv[0]).name == "snakemake":
+            argv = [sys.executable, "-m", "snakemake", *argv[1:]]
         return subprocess.run(
-            shlex.split(command),
+            argv,
             cwd=str(self.workspace.data_path),
             capture_output=True,
             text=True,
@@ -389,7 +406,7 @@ class Analysis(Entity):
         # TODO: show edit and run time
         st.markdown(self.desc)
 
-        command = self.workflow_manager.default_target_command()
+        command = self.workflow_manager.target_command()
         self.show_dag(access, actor, command)
         if self.datasets:
             dataset_tabs = st.tabs([str(data.address) for data in self.datasets])
